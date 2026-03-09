@@ -1,0 +1,127 @@
+import pandas as pd
+import numpy as np
+import os
+from bokeh.layouts import column, row
+from bokeh.models import ColumnDataSource, Slider, HoverTool, LinearColorMapper, TextInput, Button
+from bokeh.plotting import figure
+from bokeh.palettes import Viridis256
+from bokeh.io import curdoc
+
+# 1. LOAD DATA & PREPROCESSING
+# Using os.path ensures the code works on your laptop AND on the cloud server
+try:
+    file_path = os.path.join(os.path.dirname(__file__), "worldcities.csv")
+    df = pd.read_csv(file_path)
+except:
+    # Fallback for local testing if __file__ is not defined
+    df = pd.read_csv("worldcities.csv")
+
+# Filter only necessary columns to save memory and speed up the dashboard
+df = df[['city', 'country', 'lat', 'lng', 'population']].dropna()
+
+# 2. COORDINATE TRANSFORMATION (Degrees to Mercator Meters)
+# Necessary for overlaying data on top of map tiles
+def lnglat_to_meters(longitude, latitude):
+    origin_shift = 2 * np.pi * 6378137 / 2.0
+    mx = longitude * origin_shift / 180.0
+    my = np.log(np.tan((90 + latitude) * np.pi / 360.0)) / (np.pi / 180.0)
+    my = my * origin_shift / 180.0
+    return mx, my
+
+df['x'], df['y'] = lnglat_to_meters(df['lng'], df['lat'])
+
+# 3. DATA SOURCE & COLOR MAPPING
+# ColumnDataSource is the "heart" of Bokeh interactivity
+source = ColumnDataSource(data=dict(x=[], y=[], city=[], country=[], pop=[]))
+color_mapper = LinearColorMapper(palette=Viridis256, low=df.population.min(), high=df.population.max())
+
+# 4. INTERACTIVE LOGIC (Python Callbacks)
+def update():
+    m_pop = population_slider.value
+    s_text = city_search.value.strip().lower()
+    
+    # Filtering the dataframe based on user input
+    mask = (df['population'] >= m_pop)
+    if s_text:
+        mask = mask & (df['city'].str.lower().str.contains(s_text))
+    
+    new_df = df[mask]
+    
+    # Updating the source triggers the map to refresh instantly
+    source.data = dict(
+        x=new_df['x'], 
+        y=new_df['y'], 
+        city=new_df['city'], 
+        country=new_df['country'], 
+        pop=new_df['population']
+    )
+    
+    # Auto-Zoom logic if a specific city is searched
+    if s_text and len(new_df) > 0:
+        p.x_range.start = new_df['x'].iloc[0] - 800000
+        p.x_range.end = new_df['x'].iloc[0] + 800000
+        p.y_range.start = new_df['y'].iloc[0] - 800000
+        p.y_range.end = new_df['y'].iloc[0] + 800000
+
+def reset_map():
+    city_search.value = ""
+    population_slider.value = 1000000
+    p.x_range.start = -20000000
+    p.x_range.end = 20000000
+    p.y_range.start = -10000000
+    p.y_range.end = 10000000
+    update()
+
+# 5. UI WIDGETS
+population_slider = Slider(start=0, end=10000000, value=1000000, step=500000, title="Min Population Filter")
+city_search = TextInput(value="", title="Search City Name:")
+apply_btn = Button(label="SEARCH & ZOOM", button_type="success", width=150)
+reset_btn = Button(label="RESET VIEW", button_type="warning", width=150)
+
+# Connect buttons to their functions
+apply_btn.on_click(update)
+reset_btn.on_click(reset_map)
+
+# 6. PLOT CONFIGURATION
+p = figure(
+    x_axis_type="mercator", 
+    y_axis_type="mercator", 
+    title="Geospatial Visualisation of Global Population Centres", 
+    height=650, 
+    sizing_mode="stretch_width",
+    x_range=(-20000000, 20000000), 
+    y_range=(-10000000, 10000000),
+    tools="pan,wheel_zoom,box_zoom,save,reset"
+)
+
+# Visual styling
+p.xaxis.axis_label = "Longitude (Mercator Meters)"
+p.yaxis.axis_label = "Latitude (Mercator Meters)"
+p.add_tile("CARTODB_POSITRON")
+
+# Adding the data points
+p.scatter(
+    x='x', y='y', size=10, 
+    fill_color={'field': 'pop', 'transform': color_mapper}, 
+    fill_alpha=0.7, 
+    source=source, 
+    line_color="white", 
+    line_width=0.5
+)
+
+# Tooltip for data inspection
+p.add_tools(HoverTool(tooltips=[
+    ("City", "@city"),
+    ("Country", "@country"),
+    ("Population", "@pop{0,0}")
+]))
+
+# 7. LAYOUT & SERVER INITIALIZATION
+layout = column(row(population_slider, city_search, apply_btn, reset_btn), p)
+
+# Initialize the data on first load
+update()
+
+# Add to curdoc so the Bokeh Server can render it
+curdoc().add_root(layout)
+curdoc().title = "Global Population Dashboard"
